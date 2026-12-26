@@ -1,0 +1,35 @@
+name: proof-rsa-key-usage
+on:
+  push:
+    branches: [proof-rsa-key-usage]
+permissions:
+  contents: read
+env:
+  RUSTFLAGS: -Dwarnings
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+jobs:
+  proof:
+    name: proof (${{ matrix.feature || 'default' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: ['', 'relax-cert-validation']
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: 'recursive'
+        fetch-depth: 5
+    - name: Install Rust
+      run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+    - run: date -u; rustc --version; git log --oneline -3
+    - name: rustfmt check (fix)
+      if: matrix.feature == ''
+      run: cargo fmt --all -- --check
+    - name: base vs fix
+      run: bash .github/proof/run.sh cc9175c0eeedecacec1d4ba846d7ed25fdebe1e5 9e4ec3e33131a5cbfab0e1957475fdc5f682b371 "${{ matrix.feature }}"
+    - name: clippy on the fix
+      run: cargo clippy -p boring --all-targets ${{ matrix.feature && format('--features {0}', matrix.feature) || '' }}
