@@ -33,3 +33,30 @@ jobs:
       run: bash .github/proof/run.sh cc9175c0eeedecacec1d4ba846d7ed25fdebe1e5 9e4ec3e33131a5cbfab0e1957475fdc5f682b371 "${{ matrix.feature }}"
     - name: clippy on the fix
       run: cargo clippy -p boring --all-targets ${{ matrix.feature && format('--features {0}', matrix.feature) || '' }}
+  clock:
+    name: clock (${{ matrix.feature || 'default' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: ['', 'relax-cert-validation']
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: 'recursive'
+    - name: Install Rust
+      run: rustup update stable --no-self-update && rustup default stable
+    - name: build test binary (real clock)
+      run: cargo test -p boring --lib ${{ matrix.feature && format('--features {0}', matrix.feature) || '' }} --no-run
+    - name: run the fixed test with the system clock moved, then restore it
+      run: |
+        cd boring
+        BIN=$(ls -t ../target/debug/deps/boring-* | grep -v '\.d$' | head -1); echo "binary $BIN"
+        sudo timedatectl set-ntp false || true
+        REAL=$(date -u +%s)
+        for d in 2026-01-01T00:00:00Z 2027-06-27T00:00:00Z 2029-01-01T00:00:00Z; do
+          sudo date -u -s "$d" >/dev/null; echo "=== clock now $(date -u)"
+          "$BIN" rsa_key_usage_mismatch 2>&1 | grep -E 'test result|panicked'; echo "RESULT clock=$d exit ${PIPESTATUS[0]}"
+        done
+        sudo date -u -s "@$((REAL + SECONDS))" >/dev/null; echo "restored $(date -u)"
