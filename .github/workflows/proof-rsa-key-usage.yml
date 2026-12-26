@@ -1,4 +1,4 @@
-name: proof-rsa-key-usage
+name: proof-rsa-key-usage-clock
 on:
   push:
     branches: [proof-rsa-key-usage]
@@ -6,37 +6,13 @@ permissions:
   contents: read
 env:
   RUSTFLAGS: -Dwarnings
-  RUST_BACKTRACE: 1
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
-  proof:
-    name: proof (${{ matrix.feature || 'default' }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        feature: ['', 'relax-cert-validation']
-    steps:
-    - uses: actions/checkout@v7
-      with:
-        submodules: 'recursive'
-        fetch-depth: 5
-    - name: Install Rust
-      run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
-    - run: date -u; rustc --version; git log --oneline -3
-    - name: rustfmt check (fix)
-      if: matrix.feature == ''
-      run: cargo fmt --all -- --check
-    - name: base vs fix
-      run: bash .github/proof/run.sh cc9175c0eeedecacec1d4ba846d7ed25fdebe1e5 9e4ec3e33131a5cbfab0e1957475fdc5f682b371 "${{ matrix.feature }}"
-    - name: clippy on the fix
-      run: cargo clippy -p boring --all-targets ${{ matrix.feature && format('--features {0}', matrix.feature) || '' }}
   clock:
     name: clock (${{ matrix.feature || 'default' }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -45,18 +21,21 @@ jobs:
     - uses: actions/checkout@v7
       with:
         submodules: 'recursive'
-    - name: Install Rust
-      run: rustup update stable --no-self-update && rustup default stable
-    - name: build test binary (real clock)
-      run: cargo test -p boring --lib ${{ matrix.feature && format('--features {0}', matrix.feature) || '' }} --no-run
-    - name: run the fixed test with the system clock moved, then restore it
+    - run: rustup update stable --no-self-update && rustup default stable
+    - run: sudo apt-get update -q && sudo apt-get install -y -q faketime
+    - name: fixed test under libfaketime
       run: |
+        git diff --stat 9e4ec3e33131a5cbfab0e1957475fdc5f682b371 HEAD -- boring boring-sys || true
+        BIN=$(cargo test -p boring --lib ${{ matrix.feature && format('--features {0}', matrix.feature) || '' }} --no-run --message-format=json | jq -r 'select(.executable != null) | .executable' | tail -1)
+        LIB=$(find / -name 'libfaketimeMT.so.1' 2>/dev/null | head -1)
+        echo "binary $BIN lib $LIB"
         cd boring
-        BIN=$(ls -t ../target/debug/deps/boring-* | grep -v '\.d$' | head -1); echo "binary $BIN"
-        sudo timedatectl set-ntp false || true
-        REAL=$(date -u +%s)
-        for d in 2026-01-01T00:00:00Z 2027-06-27T00:00:00Z 2029-01-01T00:00:00Z; do
-          sudo date -u -s "$d" >/dev/null; echo "=== clock now $(date -u)"
-          "$BIN" rsa_key_usage_mismatch 2>&1 | grep -E 'test result|panicked'; echo "RESULT clock=$d exit ${PIPESTATUS[0]}"
+        fail=0
+        for d in "2026-01-01 00:00:00" "2027-06-27 00:00:00" "2029-01-01 00:00:00"; do
+          off=$(( $(date -u -d "$d" +%s) - $(date +%s) )); [ $off -ge 0 ] && off="+$off"
+          export FAKETIME="$off" DONT_FAKE_MONOTONIC=1
+          echo "=== clock seen: $(LD_PRELOAD=$LIB date -u)"
+          rc=0; LD_PRELOAD=$LIB "$BIN" rsa_key_usage_mismatch --nocapture || rc=$?
+          echo "RESULT clock=$d exit $rc"; [ $rc = 0 ] || fail=1
         done
-        sudo date -u -s "@$((REAL + SECONDS))" >/dev/null; echo "restored $(date -u)"
+        exit $fail
